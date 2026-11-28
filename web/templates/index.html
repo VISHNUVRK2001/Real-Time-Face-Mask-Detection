@@ -3,50 +3,263 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mask Detection</title>
+    <title>Real-Time Face Mask Detection</title>
     <link rel="stylesheet" href="/static/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
     <header>
-        <h1>Mask Detection System</h1>
+        <div class="header-content">
+            <h1>🛡️ Real-Time Face Mask Detection</h1>
+            <p class="subtitle">Deep Learning Computer Vision System (CNN + Flask)</p>
+        </div>
     </header>
 
     <main>
-        <div id="video-container">
-            <h2>Live Camera Feed</h2>
-            <div class="video-wrapper">
-                <img src="{{ url_for('video_feed') }}" alt="Live Feed" id="live-feed">
+        <!-- Navigation Tabs -->
+        <div class="tab-container">
+            <button class="tab-btn active" onclick="switchTab('browser-cam')">📷 Browser Webcam (Cloud / Mobile)</button>
+            <button class="tab-btn" onclick="switchTab('upload')">🖼️ Upload Photo</button>
+            <button class="tab-btn" onclick="switchTab('server-feed')">🖥️ Local Server OpenCV</button>
+        </div>
+
+        <!-- 1. Browser Webcam Tab (Recommended for Cloud Deployments) -->
+        <section id="browser-cam-tab" class="tab-content active">
+            <div class="video-container">
+                <div class="video-wrapper">
+                    <video id="client-webcam" autoplay playsinline muted></video>
+                    <canvas id="capture-canvas" style="display:none;"></canvas>
+                    <div id="detection-badge" class="detection-badge hidden">
+                        <span id="badge-icon">●</span>
+                        <span id="badge-text">Waiting for detection...</span>
+                    </div>
+                </div>
             </div>
-        </div>
 
-        <div class="controls">
-            <button onclick="startDetection()" id="start-btn">Start Detection</button>
-        </div>
+            <div class="controls">
+                <button id="start-cam-btn" class="btn btn-primary" onclick="toggleCamera()">📹 Start Camera</button>
+                <button id="detect-toggle-btn" class="btn btn-secondary" onclick="toggleRealtimeDetection()" disabled>⚡ Auto-Detect: OFF</button>
+                <button id="snap-btn" class="btn btn-accent" onclick="captureAndDetect()" disabled>📸 Single Snapshot</button>
+            </div>
 
-        <div id="result" class="result-box">
-            <p>Detection results will appear here...</p>
-        </div>
+            <div id="browser-result" class="result-box">
+                <h3>Live Status</h3>
+                <p id="browser-status-msg">Click "Start Camera" to activate your browser webcam.</p>
+                <div id="confidence-bar-container" class="confidence-bar-container hidden">
+                    <div id="confidence-bar" class="confidence-bar"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. Upload Photo Tab -->
+        <section id="upload-tab" class="tab-content">
+            <div class="upload-container">
+                <div class="drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+                    <span class="upload-icon">📁</span>
+                    <p>Click or drag & drop a photo here to test mask detection</p>
+                    <input type="file" id="file-input" accept="image/*" style="display:none;" onchange="handleFileUpload(event)">
+                </div>
+                <div id="upload-preview-wrapper" class="hidden">
+                    <img id="upload-preview" alt="Preview">
+                </div>
+            </div>
+
+            <div id="upload-result" class="result-box hidden">
+                <h3>Prediction Result</h3>
+                <p id="upload-status-msg"></p>
+            </div>
+        </section>
+
+        <!-- 3. Local Server OpenCV Feed Tab -->
+        <section id="server-feed-tab" class="tab-content">
+            <div class="video-container">
+                <div class="video-wrapper">
+                    <img src="{{ url_for('video_feed') }}" alt="Server Video Stream" id="server-feed-img">
+                </div>
+            </div>
+            <div class="controls">
+                <button class="btn btn-accent" onclick="startServerDetection()">⚡ Test Server Snapshot</button>
+            </div>
+            <div id="server-result" class="result-box">
+                <h3>Server Response</h3>
+                <p id="server-status-msg">Streaming directly from server backend.</p>
+            </div>
+        </section>
     </main>
 
     <footer>
-        <p>© 2024 Mask Detection System | Designed for Safety</p>
+        <p>© 2026 Real-Time Face Mask Detection | Powered by TensorFlow & Flask</p>
     </footer>
 
     <script>
-        function startDetection() {
+        let stream = null;
+        let isDetecting = false;
+        let detectionInterval = null;
+        const video = document.getElementById('client-webcam');
+        const canvas = document.getElementById('capture-canvas');
+        const badge = document.getElementById('detection-badge');
+        const badgeText = document.getElementById('badge-text');
+        const badgeIcon = document.getElementById('badge-icon');
+        const confBar = document.getElementById('confidence-bar');
+        const confContainer = document.getElementById('confidence-bar-container');
+
+        function switchTab(tabName) {
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
+            
+            if (tabName === 'browser-cam') {
+                document.querySelectorAll('.tab-btn')[0].classList.add('active');
+                document.getElementById('browser-cam-tab').classList.add('active');
+            } else if (tabName === 'upload') {
+                document.querySelectorAll('.tab-btn')[1].classList.add('active');
+                document.getElementById('upload-tab').classList.add('active');
+            } else if (tabName === 'server-feed') {
+                document.querySelectorAll('.tab-btn')[2].classList.add('active');
+                document.getElementById('server-feed-tab').classList.add('active');
+            }
+        }
+
+        async function toggleCamera() {
+            const startBtn = document.getElementById('start-cam-btn');
+            const detectBtn = document.getElementById('detect-toggle-btn');
+            const snapBtn = document.getElementById('snap-btn');
+
+            if (stream) {
+                // Stop camera
+                if (isDetecting) toggleRealtimeDetection();
+                stream.getTracks().forEach(track => track.stop());
+                video.srcObject = null;
+                stream = null;
+                startBtn.textContent = '📹 Start Camera';
+                startBtn.classList.remove('btn-danger');
+                startBtn.classList.add('btn-primary');
+                detectBtn.disabled = true;
+                snapBtn.disabled = true;
+                badge.classList.add('hidden');
+                document.getElementById('browser-status-msg').innerText = 'Camera stopped.';
+            } else {
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ 
+                        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" } 
+                    });
+                    video.srcObject = stream;
+                    startBtn.textContent = '⏹️ Stop Camera';
+                    startBtn.classList.remove('btn-primary');
+                    startBtn.classList.add('btn-danger');
+                    detectBtn.disabled = false;
+                    snapBtn.disabled = false;
+                    document.getElementById('browser-status-msg').innerText = 'Camera active. Click "Auto-Detect" or "Single Snapshot" to classify.';
+                } catch (err) {
+                    alert('Could not access camera: ' + err.message);
+                    document.getElementById('browser-status-msg').innerText = 'Camera access error: ' + err.message;
+                }
+            }
+        }
+
+        function toggleRealtimeDetection() {
+            const detectBtn = document.getElementById('detect-toggle-btn');
+            if (isDetecting) {
+                clearInterval(detectionInterval);
+                detectionInterval = null;
+                isDetecting = false;
+                detectBtn.textContent = '⚡ Auto-Detect: OFF';
+                detectBtn.classList.remove('btn-active');
+            } else {
+                isDetecting = true;
+                detectBtn.textContent = '🟢 Auto-Detect: ON';
+                detectBtn.classList.add('btn-active');
+                captureAndDetect();
+                detectionInterval = setInterval(captureAndDetect, 400); // 2.5 FPS for smooth cloud inference
+            }
+        }
+
+        async function captureAndDetect() {
+            if (!video.videoWidth) return;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imageData = canvas.toDataURL('image/jpeg', 0.8);
+
+            try {
+                const res = await fetch('/predict_frame', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ image: imageData })
+                });
+                const data = await res.json();
+                if (data.label) {
+                    displayResult(data.label, data.confidence);
+                }
+            } catch (e) {
+                console.error('Detection request failed', e);
+            }
+        }
+
+        function displayResult(label, confidence) {
+            badge.classList.remove('hidden', 'badge-mask', 'badge-nomask');
+            const isMask = label.includes('Wearing Mask');
+            badge.classList.add(isMask ? 'badge-mask' : 'badge-nomask');
+            badgeIcon.textContent = isMask ? '✅' : '⚠️';
+            badgeText.textContent = `${label} (${confidence}%)`;
+
+            document.getElementById('browser-status-msg').innerHTML = `
+                <strong>Prediction:</strong> <span class="${isMask ? 'text-green' : 'text-red'}">${label}</span> 
+                with <strong>${confidence}%</strong> confidence.
+            `;
+
+            confContainer.classList.remove('hidden');
+            confBar.style.width = confidence + '%';
+            confBar.className = 'confidence-bar ' + (isMask ? 'bar-green' : 'bar-red');
+        }
+
+        async function handleFileUpload(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const preview = document.getElementById('upload-preview');
+            const previewWrapper = document.getElementById('upload-preview-wrapper');
+            const resultBox = document.getElementById('upload-result');
+            const statusMsg = document.getElementById('upload-status-msg');
+
+            preview.src = URL.createObjectURL(file);
+            previewWrapper.classList.remove('hidden');
+            resultBox.classList.remove('hidden');
+            statusMsg.textContent = 'Classifying image...';
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            try {
+                const res = await fetch('/predict_upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await res.json();
+                if (data.label) {
+                    const isMask = data.label.includes('Wearing Mask');
+                    statusMsg.innerHTML = `
+                        <strong>Result:</strong> <span class="${isMask ? 'text-green' : 'text-red'}">${data.label}</span>
+                        (Confidence: <strong>${data.confidence}%</strong>)
+                    `;
+                } else {
+                    statusMsg.textContent = data.error || 'Failed to detect.';
+                }
+            } catch (err) {
+                statusMsg.textContent = 'Error: ' + err.message;
+            }
+        }
+
+        function startServerDetection() {
             fetch('/start_detection')
-                .then(response => response.json())
+                .then(r => r.json())
                 .then(data => {
-                    document.getElementById('result').innerHTML = `
-                        <h3>Results:</h3>
-                        <p>${data.message}</p>
-                    `;
+                    document.getElementById('server-status-msg').innerText = data.message || data.error;
                 })
-                .catch(error => {
-                    document.getElementById('result').innerHTML = `
-                        <h3>Error:</h3>
-                        <p>${error}</p>
-                    `;
+                .catch(err => {
+                    document.getElementById('server-status-msg').innerText = 'Error: ' + err;
                 });
         }
     </script>

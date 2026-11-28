@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: realtime-face-mask-detection
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -w 1 -b 0.0.0.0:$PORT run:app
+    plan: free
+    autoDeploy: true
