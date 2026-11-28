@@ -4,7 +4,6 @@ import base64
 import cv2
 import numpy as np
 from flask import Flask, render_template, Response, jsonify, request
-from tensorflow.keras.models import load_model
 
 # Suppress excessive TF logs
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -15,38 +14,56 @@ static_dir = os.path.join(BASE_DIR, 'static')
 
 app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
 
-# Locate trained model (.h5 or .keras)
-model = None
-model_candidates = [
-    os.path.join(BASE_DIR, "mask_detection_model.h5"),
-    os.path.join(BASE_DIR, "mask_detection_model.keras"),
-    os.path.join(os.getcwd(), "mask_detection_model.h5"),
-    os.path.join(os.getcwd(), "mask_detection_model.keras"),
-    os.path.join(os.getcwd(), "web", "mask_detection_model.h5"),
-    os.path.join(os.getcwd(), "web", "mask_detection_model.keras")
-]
-
-for candidate in model_candidates:
-    if os.path.exists(candidate):
-        try:
-            model = load_model(candidate)
-            print(f"Loaded mask detection model from: {candidate}")
-            break
-        except Exception as err:
-            print(f"Failed to load {candidate}: {err}")
-
-if model is None:
-    print("WARNING: Model not found. Training model now if dataset exists...")
-    try:
-        import train
-        model = load_model(os.path.join(BASE_DIR, "mask_detection_model.h5"))
-    except Exception as e:
-        print(f"Could not auto-train model: {e}")
-
 # Define classes
 classes = ["Wearing Mask", "Not Wearing Mask"]
 
-# OpenCV Video Capture (for local development fallback)
+# 1. Try loading high-efficiency TFLite model first (extremely low RAM: ~25MB vs 350MB)
+interpreter = None
+in_idx = None
+out_idx = None
+model = None
+
+tflite_candidates = [
+    os.path.join(BASE_DIR, "mask_detection_model.tflite"),
+    os.path.join(os.getcwd(), "mask_detection_model.tflite"),
+    os.path.join(os.getcwd(), "web", "mask_detection_model.tflite")
+]
+
+for cand in tflite_candidates:
+    if os.path.exists(cand):
+        try:
+            import tensorflow as tf
+            interpreter = tf.lite.Interpreter(model_path=cand)
+            interpreter.allocate_tensors()
+            in_idx = interpreter.get_input_details()[0]['index']
+            out_idx = interpreter.get_output_details()[0]['index']
+            print(f"Loaded lightweight TFLite model from: {cand}")
+            break
+        except Exception as err:
+            print(f"Failed to load TFLite model {cand}: {err}")
+
+# 2. Fallback to Keras model if TFLite is unavailable
+if interpreter is None:
+    from tensorflow.keras.models import load_model
+    keras_candidates = [
+        os.path.join(BASE_DIR, "mask_detection_model.h5"),
+        os.path.join(BASE_DIR, "mask_detection_model.keras"),
+        os.path.join(os.getcwd(), "mask_detection_model.h5"),
+        os.path.join(os.getcwd(), "web", "mask_detection_model.h5")
+    ]
+    for candidate in keras_candidates:
+        if os.path.exists(candidate):
+            try:
+                model = load_model(candidate)
+                print(f"Loaded Keras model from: {candidate}")
+                break
+            except Exception as err:
+                print(f"Failed to load {candidate}: {err}")
+
+if interpreter is None and model is None:
+    print("WARNING: No pre-trained model found.")
+
+# OpenCV Video Capture (for local desktop fallback)
 camera = None
 
 def get_camera():
@@ -56,21 +73,35 @@ def get_camera():
     return camera
 
 def detect_mask(frame):
-    if model is None:
-        return "Model not loaded", 0.0
-    try:
-        resized_frame = cv2.resize(frame, (224, 224))
-        normalized_frame = resized_frame.astype(np.float32) / 255.0
-        reshaped_frame = np.reshape(normalized_frame, (1, 224, 224, 3))
-        
-        # Predict without console spam (verbose=0)
-        prediction = model.predict(reshaped_frame, verbose=0)
-        class_index = int(np.argmax(prediction))
-        confidence = float(prediction[0][class_index])
+    # Use TFLite interpreter if available
+    if interpreter is not None:
+        try:
+            resized_frame = cv2.resize(frame, (224, 224))
+            normalized_frame = resized_frame.astype(np.float32) / 255.0
+            reshaped_frame = np.reshape(normalized_frame, (1, 224, 224, 3))
+            interpreter.set_tensor(in_idx, reshaped_frame)
+            interpreter.invoke()
+            prediction = interpreter.get_tensor(out_idx)
+            class_index = int(np.argmax(prediction))
+            confidence = float(prediction[0][class_index])
+            return classes[class_index], confidence
+        except Exception as e:
+            return str(e), 0.0
 
-        return classes[class_index], confidence
-    except Exception as e:
-        return str(e), 0.0
+    # Fallback to Keras model
+    if model is not None:
+        try:
+            resized_frame = cv2.resize(frame, (224, 224))
+            normalized_frame = resized_frame.astype(np.float32) / 255.0
+            reshaped_frame = np.reshape(normalized_frame, (1, 224, 224, 3))
+            prediction = model.predict(reshaped_frame, verbose=0)
+            class_index = int(np.argmax(prediction))
+            confidence = float(prediction[0][class_index])
+            return classes[class_index], confidence
+        except Exception as e:
+            return str(e), 0.0
+
+    return "Model not loaded", 0.0
 
 @app.route('/')
 def index():
