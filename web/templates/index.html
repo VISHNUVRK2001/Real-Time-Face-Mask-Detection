@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mask Detection</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header>
+        <h1>Mask Detection System</h1>
+    </header>
+
+    <main>
+        <div id="video-container">
+            <h2>Live Camera Feed</h2>
+            <div class="video-wrapper">
+                <img src="{{ url_for('video_feed') }}" alt="Live Feed" id="live-feed">
+            </div>
+        </div>
+
+        <div class="controls">
+            <button onclick="startDetection()" id="start-btn">Start Detection</button>
+        </div>
+
+        <div id="result" class="result-box">
+            <p>Detection results will appear here...</p>
+        </div>
+    </main>
+
+    <footer>
+        <p>© 2024 Mask Detection System | Designed for Safety</p>
+    </footer>
+
+    <script>
+        function startDetection() {
+            fetch('/start_detection')
+                .then(response => response.json())
+                .then(data => {
+                    document.getElementById('result').innerHTML = `
+                        <h3>Results:</h3>
+                        <p>${data.message}</p>
+                    `;
+                })
+                .catch(error => {
+                    document.getElementById('result').innerHTML = `
+                        <h3>Error:</h3>
+                        <p>${error}</p>
+                    `;
+                });
+        }
+    </script>
+</body>
+</html>
